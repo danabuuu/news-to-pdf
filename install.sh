@@ -7,8 +7,9 @@
 #   2. Installs skhd (hotkey daemon) via Homebrew
 #   3. Copies the capture scripts to ~/.local/bin/
 #   4. Merges the hotkey config into ~/.config/skhd/skhdrc
-#   5. Starts skhd as a Login Item (runs at every startup)
-#   6. Opens System Settings so you can grant Accessibility access
+#   5. Creates the output folder
+#   6. Opens System Settings for the required permissions
+#   7. Starts skhd (after permissions are granted) and verifies it is running
 #
 # Local install (after git clone):
 #   chmod +x install.sh && ./install.sh
@@ -96,6 +97,31 @@ else
     info "skhd already installed."
 fi
 
+# Resolve Homebrew's bin/skhd symlink to the real binary path. macOS TCC keys
+# permissions to this resolved path, not to /opt/homebrew/bin/skhd.
+resolve_real_path() {
+    local path="$1"
+    while [[ -L "$path" ]]; do
+        local dir
+        dir="$(cd -P "$(dirname "$path")" && pwd)"
+        path="$(readlink "$path")"
+        [[ "$path" = /* ]] || path="$dir/$path"
+    done
+    printf '%s\n' "$(cd -P "$(dirname "$path")" && pwd)/$(basename "$path")"
+}
+SKHD_BIN="$(command -v skhd)" || die "skhd is installed but was not found on PATH."
+SKHD_REAL="$(resolve_real_path "$SKHD_BIN")"
+
+_MACOS_VERSION="$(sw_vers -productVersion)"
+_MACOS_MAJOR="${_MACOS_VERSION%%.*}"
+_MACOS_REST="${_MACOS_VERSION#*.}"
+_MACOS_MINOR="${_MACOS_REST%%.*}"
+_MACOS_MINOR="${_MACOS_MINOR:-0}"
+IS_MACOS_27_3_PLUS=0
+if [[ "$_MACOS_MAJOR" -gt 27 ]] || [[ "$_MACOS_MAJOR" -eq 27 && "$_MACOS_MINOR" -ge 3 ]]; then
+    IS_MACOS_27_3_PLUS=1
+fi
+
 # ── 3. Copy scripts to ~/.local/bin/ ──────────────────────────────────────────
 info "Installing capture scripts to ${BIN_DIR}…"
 mkdir -p "$BIN_DIR"
@@ -153,26 +179,13 @@ else
     success "Hotkey added to $SKHD_CFG"
 fi
 
-# ── 5. Start skhd as a Login Item (auto-starts at boot) ───────────────────────
-info "Registering skhd as a startup service…"
-# --start-service installs the launchd plist and starts skhd.
-# If already installed, restart so any config changes take effect.
-if launchctl list 2>/dev/null | grep -q "com.koekeishiya.skhd"; then
-    info "skhd service already registered — restarting to pick up config changes…"
-    skhd --stop-service 2>/dev/null || true
-    sleep 1
-fi
-skhd --start-service
-success "skhd started and will run at every login."
-
-# ── 6. Create output directory ────────────────────────────────────────────────
+# ── 5. Create output directory ────────────────────────────────────────────────
 mkdir -p "$HOME/Documents/News PDFs"
 success "Output folder ready: ~/Documents/News PDFs/"
 
-# ── 7. Permission prompts ──────────────────────────────────────────────────────
+# ── 6. Permission prompts ──────────────────────────────────────────────────────
 # Build the correct System Settings URLs for the running macOS version.
 # macOS 13 (Ventura) introduced the new Settings app with different URL routes.
-_MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
 if [[ "$_MACOS_MAJOR" -ge 13 ]]; then
     _URL_ACCESSIBILITY="x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
     _URL_SCREEN_REC="x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture"
@@ -181,33 +194,135 @@ else
     _URL_SCREEN_REC="x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 fi
 
+SCREEN_PANE_NAME="Screen & System Audio Recording"
+if [[ "$_MACOS_MAJOR" -lt 15 ]]; then
+    SCREEN_PANE_NAME="Screen Recording"
+fi
+
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo -e "${YELLOW}  ACTION REQUIRED: Two Permissions Needed${RESET}"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
-echo "  skhd needs two permissions in System Settings."
-echo "  For each one: click [+], navigate to"
-echo "  /opt/homebrew/bin/  (Intel: /usr/local/bin/)  and select skhd."
+echo "  skhd binary: ${SKHD_REAL}"
 echo ""
-echo "  1) Accessibility    — lets skhd scroll Apple News"
-echo "  2) Screen Recording — lets skhd take screenshots"
-echo ""
-echo "  System Settings will open twice, once for each."
-echo ""
-read -rp "  Press Enter to open Accessibility settings…" </dev/tty
-open "$_URL_ACCESSIBILITY"
 
-echo ""
-echo "  After adding skhd there, come back here."
-read -rp "  Press Enter to open Screen Recording settings…" </dev/tty
-open "$_URL_SCREEN_REC"
+if [[ "$IS_MACOS_27_3_PLUS" -eq 1 ]]; then
+    echo "  macOS ${_MACOS_VERSION} splits the old Accessibility permission in two."
+    echo "  The Privacy & Security → Accessibility pane is now only for Apple-"
+    echo "  designated assistive apps and has no [+] button — do not use it for skhd."
+    echo ""
+    echo "  skhd must be granted whole-Mac control under:"
+    echo "    Privacy & Security → System & App Protection Override"
+    echo ""
+    echo "  1) Open System & App Protection Override, click [+] and choose:"
+    echo "       ${SKHD_REAL}"
+    echo "     (press Cmd+Shift+G in the picker and paste that path)"
+    echo "  2) On 'Choose Apps for skhd to Control', click 'Override System Protections'"
+    echo "     (bottom left), NOT the blue 'Choose Apps' button. Single-app access"
+    echo "     lets skhd start but it will not receive global key presses."
+    echo "  3) Confirm the prompts, click 'Allow System & App Protection Override',"
+    echo "     and authenticate. A red warning badge on the entry is expected."
+    echo "  4) If skhd was already added for single apps, remove it with [-] and re-add."
+    echo ""
+    read -rp "  Press Enter to open System & App Protection Override…" </dev/tty
+    open "$_URL_ACCESSIBILITY"
 
-echo ""
-warn "Screen Recording cannot be granted automatically by a script on macOS."
-echo "  If System Settings did not open to Screen Recording directly, navigate to:"
-echo "  System Settings → Privacy & Security → Screen Recording"
-echo "  then click [+] and add  skhd  from /opt/homebrew/bin/ (or /usr/local/bin/)." 
+    echo ""
+    echo "  After adding skhd there, come back here."
+    read -rp "  Press Enter to open ${SCREEN_PANE_NAME}…" </dev/tty
+    open "$_URL_SCREEN_REC"
+
+    echo ""
+    warn "Screen capture cannot be granted automatically by a script on macOS."
+    echo "  In ${SCREEN_PANE_NAME}, click [+] and add the same skhd binary:"
+    echo "    ${SKHD_REAL}"
+    echo "  If System Settings did not open to that pane directly, navigate to:"
+    echo "  System Settings → Privacy & Security → ${SCREEN_PANE_NAME}"
+elif [[ "$_MACOS_MAJOR" -eq 27 ]]; then
+    echo "  On macOS 27.0–27.2 the control permission is called"
+    echo "  'Device Control & Data Access'."
+    echo ""
+    echo "  1) Control permission — click [+], choose skhd and enable it:"
+    echo "       ${SKHD_REAL}"
+    echo "     (press Cmd+Shift+G in the picker and paste that path)"
+    echo "  2) ${SCREEN_PANE_NAME} — click [+], choose the same skhd binary, and enable it."
+    echo ""
+    read -rp "  Press Enter to open Device Control & Data Access…" </dev/tty
+    open "$_URL_ACCESSIBILITY"
+
+    echo ""
+    echo "  After adding skhd there, come back here."
+    read -rp "  Press Enter to open ${SCREEN_PANE_NAME}…" </dev/tty
+    open "$_URL_SCREEN_REC"
+
+    echo ""
+    warn "Screen capture cannot be granted automatically by a script on macOS."
+    echo "  In ${SCREEN_PANE_NAME}, click [+] and add the same skhd binary:"
+    echo "    ${SKHD_REAL}"
+elif [[ "$_MACOS_MAJOR" -eq 26 ]]; then
+    echo "  1) Accessibility — click [+], choose skhd and enable it:"
+    echo "       ${SKHD_REAL}"
+    echo "     (press Cmd+Shift+G in the picker and paste that path)"
+    echo "     On macOS 26.1+, System Settings may hide the added CLI entry."
+    echo "     If [+] does not stick, drag the binary from Finder into the list."
+    echo "  2) ${SCREEN_PANE_NAME} — click [+], choose the same skhd binary, and enable it."
+    echo ""
+    read -rp "  Press Enter to open Accessibility settings…" </dev/tty
+    open "$_URL_ACCESSIBILITY"
+
+    echo ""
+    echo "  After adding skhd there, come back here."
+    read -rp "  Press Enter to open ${SCREEN_PANE_NAME}…" </dev/tty
+    open "$_URL_SCREEN_REC"
+
+    echo ""
+    warn "Screen capture cannot be granted automatically by a script on macOS."
+    echo "  If System Settings did not open directly, navigate to:"
+    echo "  System Settings → Privacy & Security → ${SCREEN_PANE_NAME}"
+    echo "  then click [+] and add: ${SKHD_REAL}"
+else
+    echo "  1) Accessibility — click [+], choose skhd and enable it:"
+    echo "       ${SKHD_REAL}"
+    echo "  2) ${SCREEN_PANE_NAME} — click [+], choose the same skhd binary, and enable it."
+    echo ""
+    read -rp "  Press Enter to open Accessibility settings…" </dev/tty
+    open "$_URL_ACCESSIBILITY"
+
+    echo ""
+    echo "  After adding skhd there, come back here."
+    read -rp "  Press Enter to open ${SCREEN_PANE_NAME}…" </dev/tty
+    open "$_URL_SCREEN_REC"
+
+    echo ""
+    warn "Screen capture cannot be granted automatically by a script on macOS."
+    echo "  If System Settings did not open directly, navigate to:"
+    echo "  System Settings → Privacy & Security → ${SCREEN_PANE_NAME}"
+    echo "  then click [+] and add: ${SKHD_REAL}"
+fi
+
+# ── 7. Start/restart skhd after permissions are granted ───────────────────────
+# skhd must be started AFTER permissions exist. If it starts without them, it
+# exits with status 0 and launchd's KeepAlive does not restart it. Existing
+# installs need a restart to pick up newly granted permissions too.
+info "Starting skhd with the new permissions…"
+if grep -qE 'com\.(koekeishiya|asmvik)\.skhd' <<< "$(launchctl list 2>/dev/null || true)"; then
+    skhd --restart-service || warn "Could not restart skhd service."
+else
+    skhd --start-service || warn "Could not start skhd service."
+fi
+sleep 1
+if pgrep -x skhd >/dev/null 2>&1; then
+    success "skhd is running and will start at every login."
+else
+    warn "skhd is not running. Last lines of /tmp/skhd_${USER}.err.log:"
+    tail -n 5 "/tmp/skhd_${USER}.err.log" 2>/dev/null || true
+    if [[ "$IS_MACOS_27_3_PLUS" -eq 1 ]]; then
+        warn "On macOS 27.3+, make sure skhd has whole-Mac control under System & App Protection Override ('Override System Protections')."
+    else
+        warn "Make sure skhd is enabled under Accessibility, then run: skhd --restart-service"
+    fi
+fi
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -238,11 +353,13 @@ echo "    is fully visible (not partially behind another window)."
 echo ""
 echo "  TROUBLESHOOTING"
 echo "  ───────────────"
-echo "  • Nothing happens?  Check System Settings → Privacy &"
-echo "    Security → Accessibility — skhd must be toggled ON."
+echo "  • Nothing happens?  Check skhd is running with: pgrep -x skhd"
+echo "    On macOS 27.3+, skhd must be allowed under System & App Protection"
+echo "    Override with 'Override System Protections' (whole-Mac control),"
+echo "    then run: skhd --restart-service"
 echo "  • PDF creation failed?  Check /tmp/news_pdf.log"
-echo "  • Hotkey stopped working after reboot?"
-echo "    Run:  skhd --start-service"
+echo "  • Hotkey stopped working after reboot or brew upgrade?"
+echo "    Run:  skhd --restart-service  (re-grant permissions after brew upgrade)"
 echo ""
 echo "  MORE INFO"
 echo "  ─────────"
