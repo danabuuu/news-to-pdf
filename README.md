@@ -22,7 +22,7 @@ That's it. No Python packages, no Node, no Xcode.
 
 1. Open **Apple News** and navigate to an article.
 2. Press **Cmd + Shift + P**.
-3. A notification says *"Capturing article — please wait…"* while the page scrolls.
+3. A short sound plays while the page scrolls (no notification banner is shown, so it can't be captured in the PDF).
 4. When done, the PDF opens automatically in Preview.
 
 PDFs are saved to:
@@ -53,6 +53,7 @@ You must grant `skhd` two permissions — the installer opens System Settings fo
 | "Could not read Apple News window bounds" | Make sure an article is open and the News window is in front |
 | "PDF creation failed" | Check `/tmp/news_pdf.log` for details |
 | Hotkey stopped working after reboot | Run `skhd --start-service` in Terminal |
+| A notification banner appears in the PDF | News → PDF no longer shows a banner while capturing. Other apps' notifications can still be captured — turn on Focus / Do Not Disturb while capturing |
 
 ---
 

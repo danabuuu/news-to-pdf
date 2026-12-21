@@ -50,7 +50,11 @@ fi
 osascript -e 'tell application "System Events" to key code 126 using command down' # Cmd+Up
 sleep 0.8
 
-osascript -e 'display notification "Capturing article — please wait…" with title "News → PDF"'
+# Do NOT post a notification banner while capturing: notification banners are
+# screen overlays and get captured in every frame while visible, covering the
+# article text in the PDF. Play an audio cue instead; the completion toast is
+# only shown after all frames are captured.
+afplay /System/Library/Sounds/Pop.aiff >/dev/null 2>&1 &
 
 # ── 4. Scroll-and-capture loop ─────────────────────────────────────────────────
 # Strategy: capture full window frame after each Page-Down.
